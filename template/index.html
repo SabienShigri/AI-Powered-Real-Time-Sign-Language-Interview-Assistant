@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI-Powered Real-Time Sign Language Interview Assistant</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { background: #1a1a2e; font-family: 'Segoe UI', Tahoma, sans-serif; color: white; }
+        .container { display: flex; height: calc(100vh - 80px); }
+        .panel { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
+        .candidate { background: #16213e; }
+        .interviewer { background: #0f3460; }
+        .video-box { width: 100%; max-width: 500px; border-radius: 12px; overflow: hidden; background: #000; margin-bottom: 15px; position: relative; }
+        video { width: 100%; display: block; }
+        /* Mirror only candidate's video */
+        #candidateVideo { transform: scaleX(-1); }
+        /* Interviewer side video shows poster image */
+        #interviewerView { object-fit: cover; background: #2c3e66; }
+        .captions { font-size: 1.2em; padding: 10px; background: rgba(0,0,0,0.6); border-radius: 8px; max-width: 400px; text-align: center; }
+        .controls { display: flex; justify-content: center; gap: 30px; height: 80px; align-items: center; background: #0a0a1a; }
+        .control-btn { background: #e94560; border: none; color: white; padding: 12px 20px; border-radius: 50px; font-size: 1em; cursor: pointer; display: flex; align-items: center; gap: 8px; }
+        .control-btn.mute { background: #533483; }
+        .control-btn:hover { opacity: 0.8; }
+        .end-call { background: #c0392b; }
+        .mic-icon, .end-icon { width: 20px; height: 20px; fill: white; }
+        .label { font-size: 1.3em; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Candidate side (left) – shows live sign language video -->
+        <div class="panel candidate">
+            <div class="label">👤 Candidate</div>
+            <div class="video-box">
+                <video id="candidateVideo" autoplay playsinline></video>
+            </div>
+            <div class="captions" id="interviewerSpeech">Interviewer's Translation: </div>
+        </div>
+        <!-- Interviewer side (right) – shows static "video off" image -->
+        <div class="panel interviewer">
+            <div class="label">📋 Interviewer</div>
+            <div class="video-box">
+                <video id="interviewerView" autoplay playsinline muted poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='35' r='22' fill='%2399aabb'/%3E%3Crect x='25' y='60' width='50' height='35' fill='%2399aabb' rx='8'/%3E%3C/svg%3E"></video>
+            </div>
+            <div class="captions" id="signLanguageText">Candidate's Translation: </div>
+        </div>
+    </div>
+
+    <!-- Call controls -->
+    <div class="controls">
+        <button class="control-btn mute" id="muteBtn" onclick="toggleMute()">
+            <svg class="mic-icon" viewBox="0 0 24 24"><path fill="currentColor" d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.49 6-3.31 6-6.72h-1.7z"/></svg>
+            Mute Mic
+        </button>
+        <button class="control-btn end-call" onclick="endCall()">
+            <svg class="end-icon" viewBox="0 0 24 24"><path fill="currentColor" d="M6.62 10.79c1.44-1.44 3.38-2.17 5.38-2.17s3.94.73 5.38 2.17l.71-.71C16.42 8.42 14.33 7.5 12 7.5s-4.42.92-6.09 2.58l.71.71zm8.48 1.48c-.83-.83-1.96-1.29-3.1-1.29s-2.27.46-3.1 1.29l.71.71c.61-.61 1.46-.95 2.39-.95s1.78.34 2.39.95l.71-.71zM12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/></svg>
+            End Call
+        </button>
+    </div>
+
+    <script>
+        const candidateVideo = document.getElementById('candidateVideo');
+        const interviewerView = document.getElementById('interviewerView');
+        const interviewerSpeechDiv = document.getElementById('interviewerSpeech');
+        const signLanguageTextDiv = document.getElementById('signLanguageText');
+        let muted = false;
+        let recognition;
+
+        // ---------- Webcam for candidate (video only, no audio to prevent echo) ----------
+        navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+            .then(stream => {
+                candidateVideo.srcObject = stream;
+            })
+            .catch(err => console.error("Camera error:", err));
+
+        // ---------- WebSocket for sign language translation ----------
+        const ws = new WebSocket('ws://localhost:8000/ws');
+        ws.onmessage = (event) => {
+            if (event.data) {
+                signLanguageTextDiv.textContent = "Candidate Translation: " + event.data;
+            } else {
+                signLanguageTextDiv.textContent = "Candidate Translation: ...";
+            }
+        };
+
+        // Send frames every 300ms
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        setInterval(() => {
+            if (candidateVideo.readyState === candidateVideo.HAVE_ENOUGH_DATA && candidateVideo.videoWidth > 0) {
+                canvas.width = candidateVideo.videoWidth;
+                canvas.height = candidateVideo.videoHeight;
+                ctx.drawImage(candidateVideo, 0, 0);
+                const base64 = canvas.toDataURL('image/jpeg', 0.6).split(',')[1];
+                ws.send(base64);
+            }
+        }, 300);
+
+        // ---------- Speech recognition (Interviewer's voice) ----------
+        if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
+            recognition = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+            recognition.continuous = true;
+            recognition.interimResults = false;
+            recognition.lang = 'en-US';
+            recognition.onresult = (event) => {
+                const transcript = event.results[event.results.length-1][0].transcript;
+                interviewerSpeechDiv.textContent = "Interviewer says: " + transcript;
+            };
+            recognition.onerror = (e) => console.error('Speech error:', e);
+            recognition.start();
+        } else {
+            interviewerSpeechDiv.textContent = "Interviewer says: (speech not supported)";
+        }
+
+        // ---------- Controls ----------
+        function toggleMute() {
+            muted = !muted;
+            const btn = document.getElementById('muteBtn');
+            if (muted) {
+                btn.innerHTML = '<svg class="mic-icon" viewBox="0 0 24 24"><path fill="currentColor" d="M16.12 11.1l2.88 2.88V11h1.7v4.68l1.43 1.43L24 15.3V11h-1.7c0 1.72-.6 3.3-1.6 4.54l-1.18-1.18zM12 14c.57 0 1.1-.1 1.6-.27l4.14 4.14C16.74 18.6 15.41 19 14 19c-3.31 0-6-2.69-6-6 0-1.41.4-2.74 1.13-3.86l4.14 4.14c-.17.5-.27 1.03-.27 1.72zm-5.3-3H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.42 2.54-.83l-1.45-1.45C13.42 15.8 12.74 16 12 16c-2.76 0-5-2.24-5-5 0-.74.2-1.42.55-2.01L6.7 11zM3.27 2L2 3.27l3.7 3.7C4.65 8.04 3.74 9.42 3.25 11H5c.44-1.11 1.11-2.1 1.97-2.88l2.06 2.06C8.67 10.66 8.39 11.3 8.39 12c0 1.99 1.61 3.61 3.61 3.61.7 0 1.34-.27 1.82-.73l1.45 1.45c-.93.56-2.04.89-3.27.89-3.31 0-6-2.69-6-6 0-1.27.34-2.46.93-3.48L3.27 2z"/></svg> Unmute Mic';
+                recognition.stop();
+            } else {
+                btn.innerHTML = '<svg class="mic-icon" viewBox="0 0 24 24"><path fill="currentColor" d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.49 6-3.31 6-6.72h-1.7z"/></svg> Mute Mic';
+                recognition.start();
+            }
+        }
+
+        function endCall() {
+            if (recognition) recognition.stop();
+            ws.close();
+            if (candidateVideo.srcObject) {
+                candidateVideo.srcObject.getTracks().forEach(track => track.stop());
+            }
+            document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-size:2em;">Call ended. You may close this tab.</div>';
+        }
+    </script>
+</body>
+</html>
